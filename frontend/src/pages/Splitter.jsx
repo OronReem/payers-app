@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { motion } from 'framer-motion';
+import React, { useState, useRef } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 import { useBill } from '../context/BillContext';
 import { useNavigate } from 'react-router-dom';
 import HomeMenu from '../components/HomeMenu';
@@ -20,6 +20,23 @@ const Splitter = () => {
   const [activeParticipant, setActiveParticipant] = useState(null);
   const [customTip, setCustomTip] = useState('');
   const [isCustomActive, setIsCustomActive] = useState(false);
+  const [showAssignWarning, setShowAssignWarning] = useState(false);
+  const warningTimeoutRef = useRef(null);
+
+  const unassignedCount = items.filter(i => i.assignedTo.length === 0).length;
+
+  const handleCalculateResults = () => {
+    if (participants.length === 0) return;
+
+    if (unassignedCount > 0) {
+      clearTimeout(warningTimeoutRef.current);
+      setShowAssignWarning(true);
+      warningTimeoutRef.current = setTimeout(() => setShowAssignWarning(false), 2500);
+      return;
+    }
+
+    navigate('/results');
+  };
 
   const handleGenerate = () => {
     const count = parseInt(peopleCount, 10);
@@ -33,6 +50,10 @@ const Splitter = () => {
     if (participants.length === 0) {
       generateParticipants(1);
     }
+  }, []);
+
+  React.useEffect(() => {
+    return () => clearTimeout(warningTimeoutRef.current);
   }, []);
 
   const handlePeopleCountChange = (val) => {
@@ -250,11 +271,28 @@ const Splitter = () => {
         )}
       </div>
 
-      <div className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-[#f0f7f4] p-4 border-t border-gray-100 shadow-[0_-4px_20px_-10px_rgba(0,0,0,0.1)]">
-        <button 
-          onClick={() => navigate('/results')}
-          disabled={participants.length === 0 || !items.some(i => i.assignedTo.length > 0)}
-          className="w-full flex items-center justify-center gap-2 bg-[#a4c3b2] border-2 border-black text-black py-4 rounded-2xl font-bold text-lg shadow-md hover:bg-[#cce3de] transition disabled:opacity-50"
+      <div className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-[#f0f7f4] p-4 border-t border-gray-100 shadow-[0_-4px_20px_-10px_rgba(0,0,0,0.1)] relative">
+        <AnimatePresence>
+          {showAssignWarning && (
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+              className="absolute left-4 right-4 -top-14 bg-black text-white text-sm font-bold text-center py-3 px-4 rounded-xl shadow-lg"
+            >
+              Assign all items before continuing ({unassignedCount} item{unassignedCount !== 1 ? 's' : ''} left)
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <button
+          onClick={handleCalculateResults}
+          disabled={participants.length === 0}
+          aria-disabled={participants.length === 0 || unassignedCount > 0}
+          className={`w-full flex items-center justify-center gap-2 border-2 border-black text-black py-4 rounded-2xl font-bold text-lg shadow-md transition ${
+            participants.length === 0 || unassignedCount > 0
+              ? 'bg-[#a4c3b2] opacity-50'
+              : 'bg-[#a4c3b2] hover:bg-[#cce3de]'
+          }`}
         >
           Calculate Results
           <ArrowRight className="w-5 h-5" />
