@@ -4,13 +4,13 @@ import { Camera, Upload, Loader2, ChevronLeft, Home } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import HomeMenu from '../components/HomeMenu';
 import axios from 'axios';
+import { signInAnonymously } from 'firebase/auth';
+import { auth } from '../firebase';
 import { useBill } from '../context/BillContext';
-import { useAuth } from '../context/AuthContext';
 
 const Scanner = () => {
   const navigate = useNavigate();
   const { loadParsedItems, setImagePreview, resetSession, isGuest } = useBill();
-  const { currentUser } = useAuth();
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState(null);
 
@@ -62,12 +62,18 @@ const Scanner = () => {
           // Extract base64 payload from data URL
           const base64Data = compressedDataUrl.split(',')[1];
 
+          // Guests get signed in anonymously so the server can authenticate
+          // and rate-limit them without ever showing a signup form.
+          let user = auth.currentUser;
+          if (!user) user = (await signInAnonymously(auth)).user;
+          const token = await user.getIdToken();
+
           // Connect to the backend
           const res = await axios.post('/api/extract', {
             data: base64Data,
             mimeType: 'image/jpeg'
           }, {
-            headers: { 'Content-Type': 'application/json' }
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
           });
           
           loadParsedItems(res.data);
@@ -158,7 +164,7 @@ const Scanner = () => {
               </label>
             </div>
             
-            {currentUser && (
+            {!isGuest && (
               <div className="mt-10 pt-6 border-t border-gray-200 w-full flex justify-center">
                 <button 
                   onClick={() => navigate('/history')}

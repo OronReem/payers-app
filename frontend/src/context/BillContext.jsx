@@ -6,7 +6,7 @@ const BillContext = createContext();
 
 export const BillProvider = ({ children }) => {
   const { currentUser } = useAuth();
-  const isGuest = !currentUser;
+  const isGuest = !currentUser || currentUser.isAnonymous;
 
   // Global State
   const [items, setItems] = useState([]);

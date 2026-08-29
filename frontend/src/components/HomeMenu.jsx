@@ -9,7 +9,7 @@ const HomeMenu = () => {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef(null);
 
-  const isLoggedIn = !!currentUser;
+  const isLoggedIn = !!currentUser && !currentUser.isAnonymous;
 
   useEffect(() => {
     const handleClickOutside = (event) => {

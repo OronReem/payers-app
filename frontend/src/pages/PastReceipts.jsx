@@ -11,13 +11,14 @@ import { collection, getDocs, deleteDoc, doc, orderBy, query, updateDoc } from '
 const PastReceipts = () => {
   const navigate = useNavigate();
   const { currentUser } = useAuth();
+  const { isGuest } = useBill();
   const [receipts, setReceipts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState(null);
   const [editName, setEditName] = useState('');
 
   const saveEventName = async (id) => {
-    if (!currentUser) return;
+    if (isGuest) return;
     try {
       await updateDoc(doc(db, 'users', currentUser.uid, 'receipts', id), {
         eventName: editName
@@ -29,11 +30,9 @@ const PastReceipts = () => {
     setEditingId(null);
   };
 
-  const { isGuest } = useBill();
-
   useEffect(() => {
     const load = async () => {
-      if (currentUser) {
+      if (!isGuest) {
         // Logged-in user: fetch from Firestore
         try {
           const q = query(
@@ -52,12 +51,12 @@ const PastReceipts = () => {
       setLoading(false);
     };
     load();
-  }, [currentUser]);
+  }, [currentUser, isGuest]);
 
   const handleDelete = async (id) => {
     const updated = receipts.filter(r => r.id !== id);
     setReceipts(updated);
-    if (currentUser) {
+    if (!isGuest) {
       await deleteDoc(doc(db, 'users', currentUser.uid, 'receipts', id));
     }
   };
