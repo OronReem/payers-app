@@ -3,6 +3,20 @@
 // Deployed automatically by Vercel when the project is pushed to GitHub.
 
 const { GoogleGenerativeAI } = require('@google/generative-ai');
+const admin = require('firebase-admin');
+
+// Decoded image payloads over this size are rejected before reaching Gemini.
+// The client compresses to roughly 100KB, so this is generous headroom.
+const MAX_PAYLOAD_BYTES = 1.5 * 1024 * 1024;
+
+// Guarded so repeated invocations on a warm serverless instance don't re-init.
+if (!admin.apps.length && process.env.FIREBASE_SERVICE_ACCOUNT_B64) {
+  admin.initializeApp({
+    credential: admin.credential.cert(
+      JSON.parse(Buffer.from(process.env.FIREBASE_SERVICE_ACCOUNT_B64, 'base64').toString('utf8'))
+    ),
+  });
+}
 
 // Helper: convert a Node.js readable stream to a Buffer in case Vercel doesn't parse body
 async function streamToBuffer(stream) {
@@ -14,13 +28,56 @@ async function streamToBuffer(stream) {
   });
 }
 
+function getAllowedOrigins() {
+  return (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map(o => o.trim())
+    .filter(Boolean);
+}
+
+function getTodayUTC() {
+  return new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+}
+
+async function isUnderQuota(uid, limit) {
+  const snap = await admin.firestore().collection('_quotas').doc(uid).get();
+  const data = snap.exists ? snap.data() : null;
+  const count = data && data.day === getTodayUTC() ? data.count : 0;
+  return count < limit;
+}
+
+// Transactional so concurrent requests from the same uid can't both read a
+// stale count and both write past the limit.
+async function incrementQuota(uid) {
+  const ref = admin.firestore().collection('_quotas').doc(uid);
+  const today = getTodayUTC();
+
+  await admin.firestore().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.exists ? snap.data() : null;
+    const count = data && data.day === today ? data.count : 0;
+    tx.set(ref, { day: today, count: count + 1 });
+  });
+}
+
 module.exports = async function handler(req, res) {
-  // Allow CORS for local dev
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const allowedOrigins = getAllowedOrigins();
+  const origin = req.headers.origin;
+  const isAllowedOrigin = !!origin && allowedOrigins.includes(origin);
+
+  res.setHeader('Vary', 'Origin');
+  if (isAllowedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+  }
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
+
+  if (!isAllowedOrigin) {
+    return res.status(403).json({ error: 'Origin not allowed' });
+  }
+
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   try {
@@ -29,10 +86,42 @@ module.exports = async function handler(req, res) {
       return res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server/Vercel.' });
     }
 
+    if (!process.env.FIREBASE_SERVICE_ACCOUNT_B64) {
+      console.error("FIREBASE_SERVICE_ACCOUNT_B64 is missing in the environment");
+      return res.status(500).json({ error: 'FIREBASE_SERVICE_ACCOUNT_B64 is not configured on the server/Vercel.' });
+    }
+
+    // --- Auth: require and verify a Firebase ID token. Fail closed. ---
+    const authHeader = req.headers.authorization || '';
+    const bearerMatch = authHeader.match(/^Bearer (.+)$/);
+    if (!bearerMatch) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    let decodedToken;
+    try {
+      decodedToken = await admin.auth().verifyIdToken(bearerMatch[1]);
+    } catch (err) {
+      console.error('Token verification failed:', err.message);
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const uid = decodedToken.uid;
+    const isAnonymous = decodedToken.firebase?.sign_in_provider === 'anonymous';
+    const limit = isAnonymous
+      ? Number(process.env.QUOTA_ANON_PER_DAY || 10)
+      : Number(process.env.QUOTA_USER_PER_DAY || 50);
+
+    // --- Quota: enforced before ever calling Gemini. ---
+    const withinQuota = await isUnderQuota(uid, limit);
+    if (!withinQuota) {
+      return res.status(429).json({ error: 'Daily scan limit reached. Try again tomorrow.' });
+    }
+
     let fileBuffer, mimeType;
     let dataPayload = null;
     let parsedMime = 'image/jpeg';
-    
+
     // Check if Vercel automatically parsed the JSON body (which is default for Vercel)
     if (typeof req.body === 'object' && req.body !== null && req.body.data) {
       dataPayload = req.body.data;
@@ -57,6 +146,11 @@ module.exports = async function handler(req, res) {
     }
 
     fileBuffer = Buffer.from(dataPayload, 'base64');
+
+    if (fileBuffer.length > MAX_PAYLOAD_BYTES) {
+      return res.status(413).json({ error: 'Image payload too large' });
+    }
+
     mimeType = parsedMime;
 
     // Normalize mime type
@@ -66,7 +160,7 @@ module.exports = async function handler(req, res) {
     }
 
     const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-    const model = genAI.getGenerativeModel({ 
+    const model = genAI.getGenerativeModel({
       model: 'gemini-flash-latest',
       generationConfig: { responseMimeType: "application/json" }
     });
@@ -94,6 +188,9 @@ Important: Absolutely NO markdown formatting around your response. Your entire r
       console.error('Failed to parse JSON from Gemini:', jsonString);
       return res.status(500).json({ error: 'Invalid response from AI model. Please try again with a clearer photo.' });
     }
+
+    // Only spend a quota slot once Gemini has actually returned usable data.
+    await incrementQuota(uid);
 
     res.status(200).json(parsedData);
   } catch (error) {
