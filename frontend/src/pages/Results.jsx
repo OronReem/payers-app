@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { useBill } from '../context/BillContext';
 import { Copy, PartyPopper, Camera, Home, Pencil, Check } from 'lucide-react';
@@ -14,9 +14,10 @@ const Results = () => {
   const { currentUser } = useAuth();
   const [editingParticipantId, setEditingParticipantId] = useState(null);
   const [editName, setEditName] = useState('');
+  const savingRef = useRef(false);
 
   // Calculation Engine
-  const calculateResults = () => {
+  const { breakdowns, overallSubtotal, overallTip, overallGrandTotal } = useMemo(() => {
     let totals = {};
     participants.forEach(p => {
       totals[p.id] = { ...p, subtotal: 0, items: [] };
@@ -50,47 +51,56 @@ const Results = () => {
       grandTotal += p.grandTotal;
     });
 
-    return { 
-      breakdowns: Object.values(totals), 
-      overallSubtotal, 
+    return {
+      breakdowns: Object.values(totals),
+      overallSubtotal,
       overallTip: overallSubtotal * tipMultiplier,
       overallGrandTotal: overallSubtotal * (1 + tipMultiplier)
     };
-  };
-
-  const { breakdowns, overallSubtotal, overallTip, overallGrandTotal } = calculateResults();
+  }, [items, participants, globalTipPercent]);
 
   useEffect(() => {
     // Guest Mode: Do not save anything to Firestore
     if (isGuest) return;
 
     // Attempt Firestore update/save only if we have participants and we're logged in
-    if (breakdowns.length > 0 && currentUser) {
-      const record = {
-        date: new Date().toISOString(),
-        overallGrandTotal,
-        participants: breakdowns,
-        items,
-        updatedAt: serverTimestamp()
-      };
+    if (breakdowns.length === 0 || !currentUser) return;
 
-      if (currentReceiptId) {
-        // Update existing document
-        updateDoc(doc(db, 'users', currentUser.uid, 'receipts', currentReceiptId), record)
-          .catch(err => console.error('Firestore update failed:', err));
-      } else {
-        // Create new document
-        addDoc(collection(db, 'users', currentUser.uid, 'receipts'), {
-          ...record,
-          createdAt: serverTimestamp()
-        })
-        .then(docRef => {
+    // Prevent a second effect run from firing a duplicate addDoc/updateDoc
+    // before the previous write has resolved (e.g. React.StrictMode).
+    if (savingRef.current) return;
+    savingRef.current = true;
+
+    const record = {
+      date: new Date().toISOString(),
+      overallGrandTotal,
+      participants: breakdowns,
+      items,
+      updatedAt: serverTimestamp()
+    };
+
+    const save = async () => {
+      try {
+        if (currentReceiptId) {
+          // Update existing document
+          await updateDoc(doc(db, 'users', currentUser.uid, 'receipts', currentReceiptId), record);
+        } else {
+          // Create new document
+          const docRef = await addDoc(collection(db, 'users', currentUser.uid, 'receipts'), {
+            ...record,
+            createdAt: serverTimestamp()
+          });
           setCurrentReceiptId(docRef.id);
-        })
-        .catch(err => console.error('Firestore save failed:', err));
+        }
+      } catch (err) {
+        console.error('Firestore save failed:', err);
+      } finally {
+        savingRef.current = false;
       }
-    }
-  }, [breakdowns, items, overallGrandTotal, currentUser, currentReceiptId, setCurrentReceiptId]);
+    };
+
+    save();
+  }, [breakdowns, items, overallGrandTotal, currentUser, currentReceiptId, setCurrentReceiptId, isGuest]);
 
   const handleCopySummary = () => {
     let text = "🍽️ PAYERS Breakdown\n\n";
